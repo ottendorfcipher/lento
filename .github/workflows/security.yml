@@ -26,7 +26,23 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # The action's multi-commit range requires a parent of the first commit.
+      - name: Check scan range
+        id: scan-range
+        if: github.event_name == 'push' && github.event.commits[1].id != ''
+        env:
+          FIRST_COMMIT: ${{ github.event.commits[0].id }}
+        run: |
+          git cat-file -e "${FIRST_COMMIT}^{commit}"
+          if ! git rev-parse --verify "${FIRST_COMMIT}^" >/dev/null 2>&1; then
+            echo "base_ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "full_history=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: "false"
+          BASE_REF: ${{ steps.scan-range.outputs.base_ref }}
+      - name: Scan full history for root push
+        if: steps.scan-range.outputs.full_history == 'true'
+        run: gitleaks detect --redact --exit-code=2
