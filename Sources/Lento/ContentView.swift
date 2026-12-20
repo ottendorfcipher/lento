@@ -19,15 +19,19 @@ struct ContentView: View {
                     LoopPanel(session: session)
                 }
                 .frame(height: 200)
-                MarkersPanel(session: session)
-                    .frame(minHeight: 120)
+                HStack(alignment: .top, spacing: 14) {
+                    MetronomePanel(session: session)
+                        .frame(minWidth: 600)
+                    MarkersPanel(session: session)
+                }
+                .frame(minHeight: 196)
             } else {
                 emptyState
             }
             footer
         }
         .padding(18)
-        .frame(minWidth: 940, minHeight: 680)
+        .frame(minWidth: 1000, minHeight: 760)
         .background(Theme.background)
         .foregroundStyle(Theme.text)
         .overlay { if let p = session.exportProgress { exportOverlay(p) } }
@@ -89,10 +93,15 @@ struct ContentView: View {
                     .foregroundStyle(Theme.secondary)
             }
             Spacer()
-            Text("Drag across the waveform to loop a passage. Click to jump.")
-                .font(Theme.font(12))
-                .foregroundStyle(Theme.faint)
+            if session.metronome.enabled, session.beats != nil {
+                BeatReadout(session: session)
+            } else {
+                Text("Drag across the waveform to loop a passage. Click to jump.")
+                    .font(Theme.font(12))
+                    .foregroundStyle(Theme.faint)
+            }
         }
+        .frame(height: 48)
     }
 
     private var emptyState: some View {
@@ -120,7 +129,7 @@ struct ContentView: View {
                 Text(message).font(Theme.font(12)).foregroundStyle(Theme.text)
             }
             Spacer()
-            Text("Space play · Return back · [ ] set A/B · L loop · M marker · ↑↓ speed · ←→ 5 s (⇧ for 1)")
+            Text("Space play · Return back · [ ] A/B · L loop · M marker · K metronome · T tap · ↑↓ speed · ←→ 5 s (⇧ 1)")
                 .font(Theme.font(11))
                 .foregroundStyle(Theme.faint)
         }

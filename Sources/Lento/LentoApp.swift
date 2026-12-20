@@ -13,7 +13,7 @@ struct LentoApp: App {
                 .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1040, height: 760)
+        .defaultSize(width: 1080, height: 860)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Open…") { delegate.actions.open() }.keyboardShortcut("o")
@@ -34,6 +34,11 @@ struct LentoApp: App {
                 Button("Faster 5%  (↑)") { delegate.session.nudgeSpeed(byPercent: 5) }
                 Button("Slower 5%  (↓)") { delegate.session.nudgeSpeed(byPercent: -5) }
                 Button("Original Speed") { delegate.session.setSpeed(1) }
+                Divider()
+                Button("Metronome On / Off  (K)") { delegate.session.toggleMetronome() }
+                Button("Tap Beat  (T)") { delegate.session.tapBeat() }
+                Button("Count-in On / Off") { delegate.session.setCountIn(!delegate.session.metronome.countIn) }
+                Button("Click Only On / Off") { delegate.session.setClickOnly(!delegate.session.metronome.clickOnly) }
             }
         }
     }
@@ -116,6 +121,8 @@ enum KeyboardShortcuts {
             case "]": session.setLoopB()
             case "l": session.toggleLoop()
             case "m": session.addMarker()
+            case "k": session.toggleMetronome()
+            case "t": session.tapBeat()
             default: return false
             }
         }

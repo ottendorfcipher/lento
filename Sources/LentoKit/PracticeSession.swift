@@ -19,9 +19,19 @@ public final class PracticeSession {
     public private(set) var exportProgress: Double?
     public var message: String?
 
+    // Metronome (actions live in PracticeSession+Metronome.swift).
+    public internal(set) var beats: BeatAnalysis?
+    public internal(set) var isAnalyzing = false
+    public internal(set) var pulse = BeatPulse()
+    public internal(set) var countingIn = false
+    var taps: [TapSample] = []
+    var analysisTask: Task<Void, Never>?
+    var analysisGeneration = 0
+    var lastClickCount: Int64 = 0
+
     public var isLoaded: Bool { frameCount > 0 }
 
-    private let graph = PlaybackGraph()
+    let graph = PlaybackGraph()
     private let store: SettingsStore
     private var ticker: Timer?
     private var lastPasses: Int64 = 0
@@ -38,6 +48,7 @@ public final class PracticeSession {
         guard exportProgress == nil else { message = "Wait for the export to finish first."; return }
         isLoading = true
         defer { isLoading = false }
+        _ = await analysisTask?.value  // the beat finder reads the current track's samples
         do {
             let audio = try await Task.detached(priority: .userInitiated) { try AudioDecoder.decode(url) }.value
             let peaks = await Task.detached(priority: .userInitiated) { Waveform.peaks(of: audio.buffer) }.value
@@ -59,8 +70,11 @@ public final class PracticeSession {
         position = 0
         isPlaying = false
         lastPasses = 0
+        resetMetronomeState()
         settings = store.load(for: audio.url)
         pushAll()
+        pushMetronome()
+        if settings.metronome.enabled { analyzeBeats() }
         startTicker()
     }
 
@@ -175,12 +189,14 @@ public final class PracticeSession {
 
     // MARK: Internals
 
-    private func update(_ change: (inout TrackSettings) -> Void) { apply(settings.with(change)) }
+    func update(_ change: (inout TrackSettings) -> Void) { apply(settings.with(change)) }
 
     private func apply(_ next: TrackSettings) {
         guard next != settings else { return }
+        let metronomeChanged = next.metronome != settings.metronome
         settings = next
         pushAll()
+        if metronomeChanged { pushMetronome() }
         scheduleSave()
     }
 
@@ -218,6 +234,7 @@ public final class PracticeSession {
             let next = settings.stepUp.nextSpeed(after: settings.speed)
             if next != settings.speed { setSpeed(next) }
         }
+        tickMetronome(core)
     }
 
     private func scheduleSave() {

@@ -44,8 +44,28 @@ public struct TrackSettings: Codable, Equatable, Sendable {
     public var loopEnabled = false
     public var markers: [Marker] = []
     public var stepUp = StepUp()
+    public var metronome = MetronomeSettings()
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case speed, semitones, cents, loopStart, loopEnd, loopEnabled, markers, stepUp, metronome
+    }
+
+    /// Missing keys take their defaults, so files saved by older versions keep their settings.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = TrackSettings()
+        speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? d.speed
+        semitones = try c.decodeIfPresent(Int.self, forKey: .semitones) ?? d.semitones
+        cents = try c.decodeIfPresent(Int.self, forKey: .cents) ?? d.cents
+        loopStart = try c.decodeIfPresent(Int64.self, forKey: .loopStart)
+        loopEnd = try c.decodeIfPresent(Int64.self, forKey: .loopEnd)
+        loopEnabled = try c.decodeIfPresent(Bool.self, forKey: .loopEnabled) ?? d.loopEnabled
+        markers = try c.decodeIfPresent([Marker].self, forKey: .markers) ?? d.markers
+        stepUp = try c.decodeIfPresent(StepUp.self, forKey: .stepUp) ?? d.stepUp
+        metronome = try c.decodeIfPresent(MetronomeSettings.self, forKey: .metronome) ?? d.metronome
+    }
 
     /// Combined shift handed to the engine, e.g. -1 st and +20 cents -> -0.8.
     public var totalSemitones: Double { Double(semitones) + Double(cents) / 100 }
@@ -58,6 +78,7 @@ public struct TrackSettings: Codable, Equatable, Sendable {
         copy.semitones = min(max(copy.semitones, Self.semitoneRange.lowerBound), Self.semitoneRange.upperBound)
         copy.cents = min(max(copy.cents, Self.centRange.lowerBound), Self.centRange.upperBound)
         copy.markers.sort { $0.frame < $1.frame }
+        copy.metronome = copy.metronome.clamped()
         return copy
     }
 

@@ -55,6 +55,8 @@ struct ChipStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Theme.font(12, .semibold))
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(active ? (accent ? Theme.background : Theme.text) : Theme.secondary)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)

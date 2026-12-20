@@ -16,6 +16,7 @@ struct WaveformView: View {
                     .mask(alignment: .leading) {
                         Rectangle().frame(width: size.width * fraction(session.position))
                     }
+                BarLines(frames: session.barLines, total: Double(session.frameCount))
                 markerLines(size: size)
                 Rectangle()
                     .fill(Theme.accent)

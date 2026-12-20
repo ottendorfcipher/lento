@@ -1,21 +1,15 @@
-#include "lento_core.h"
-
-#include "rubberband/RubberBandStretcher.h"
+#include "core_internal.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstring>
-#include <memory>
-#include <mutex>
-#include <vector>
 
 using RubberBand::RubberBandStretcher;
+using namespace lento;
 
 namespace {
 
 constexpr int kFeedBlock = 1024;     // used when the stretcher does not say how much it wants
-constexpr int kMaxProcess = 8192;    // largest block handed to process() or retrieve()
 constexpr int kExportBlock = 4096;
 constexpr double kMinSpeed = 0.1, kMaxSpeed = 4.0;
 constexpr double kMinSemitones = -24.0, kMaxSemitones = 24.0;
@@ -32,51 +26,22 @@ double clampSpeed(double s) { return std::isfinite(s) ? std::clamp(s, kMinSpeed,
 double clampSemitones(double st) { return std::isfinite(st) ? std::clamp(st, kMinSemitones, kMaxSemitones) : 0.0; }
 double pitchScale(double semitones) { return std::pow(2.0, semitones / 12.0); }
 
-using Planar = std::vector<std::vector<float>>;
-
 Planar makePlanar(int channels, size_t frames) { return Planar(channels, std::vector<float>(frames, 0.0f)); }
 
 }  // namespace
 
-struct LentoCore {
-    LentoCore(double rate, int chans)
-        : sampleRate(rate), channels(chans), source(chans),
-          inScratch(makePlanar(chans, kMaxProcess)), dropScratch(makePlanar(chans, kMaxProcess)),
-          inPtrs(chans), outPtrs(chans), dropPtrs(chans) {
-        stretcher = std::make_unique<RubberBandStretcher>(static_cast<size_t>(rate), chans, kRealTimeOptions);
-        stretcher->setMaxProcessSize(kMaxProcess);
-        for (int c = 0; c < chans; ++c) {
-            inPtrs[c] = inScratch[c].data();
-            dropPtrs[c] = dropScratch[c].data();
-        }
+LentoCore::LentoCore(double rate, int chans)
+    : sampleRate(rate), channels(chans), source(chans),
+      inScratch(makePlanar(chans, kMaxProcess)), dropScratch(makePlanar(chans, kMaxProcess)),
+      inPtrs(chans), outPtrs(chans), dropPtrs(chans) {
+    stretcher = std::make_unique<RubberBandStretcher>(static_cast<size_t>(rate), chans, kRealTimeOptions);
+    stretcher->setMaxProcessSize(kMaxProcess);
+    for (int c = 0; c < chans; ++c) {
+        inPtrs[c] = inScratch[c].data();
+        dropPtrs[c] = dropScratch[c].data();
     }
-
-    const double sampleRate;
-    const int channels;
-
-    std::mutex lock;  // held by load; the renderer only try-locks it
-    Planar source;
-    std::atomic<int64_t> frames{0};
-    std::unique_ptr<RubberBandStretcher> stretcher;
-
-    // Render-thread state (touched only with `lock` held).
-    int64_t feedPos = 0;
-    double playedPos = 0;
-    int64_t padRemaining = 0;
-    int64_t dropRemaining = 0;
-    double appliedSpeed = 1.0;
-    double appliedSemitones = 0.0;
-    Planar inScratch, dropScratch;
-    std::vector<const float *> inPtrs;
-    std::vector<float *> outPtrs, dropPtrs;
-
-    // Control values (any thread).
-    std::atomic<double> speed{1.0}, semitones{0.0};
-    std::atomic<int64_t> loopStart{0}, loopEnd{0};
-    std::atomic<bool> loopOn{false}, playing{false}, finished{false};
-    std::atomic<int64_t> seekTo{-1};
-    std::atomic<int64_t> position{0}, passes{0};
-};
+    synthesizeClicks(*this);
+}
 
 namespace {
 
@@ -110,6 +75,7 @@ void restartAt(LentoCore &c, int64_t frame) {
 }
 
 void zero(float *const *out, int channels, int offset, int count) {
+    if (count <= 0) return;
     for (int ch = 0; ch < channels; ++ch) std::memset(out[ch] + offset, 0, sizeof(float) * count);
 }
 
@@ -149,24 +115,77 @@ void feed(LentoCore &c) {
     c.stretcher->process(c.inPtrs.data(), n, false);
 }
 
-// Moves the audible position forward by the source time `outFrames` of output represents.
-void advancePosition(LentoCore &c, int outFrames) {
-    double p = c.playedPos + outFrames * c.appliedSpeed;
+// Pulls `n` stretched frames into out[offset...].
+void retrieveMusic(LentoCore &c, float *const *out, int offset, int n) {
+    int written = 0;
+    while (written < n) {
+        const int avail = c.stretcher->available();
+        if (avail <= 0) {
+            feed(c);
+            continue;
+        }
+        if (c.dropRemaining > 0) {  // discard the stretcher's start-up latency after a seek
+            const int m = static_cast<int>(std::min<int64_t>({(int64_t)avail, c.dropRemaining, (int64_t)kMaxProcess}));
+            c.stretcher->retrieve(c.dropPtrs.data(), m);
+            c.dropRemaining -= m;
+            continue;
+        }
+        const int m = std::min(avail, n - written);
+        for (int ch = 0; ch < c.channels; ++ch) c.outPtrs[ch] = out[ch] + offset + written;
+        c.stretcher->retrieve(c.outPtrs.data(), m);
+        written += m;
+    }
+}
+
+void setPlayed(LentoCore &c, double p) {
+    c.playedPos = p;
+    c.position.store(static_cast<int64_t>(p));
+}
+
+// Music for out[offset, offset + n): stretched audio, clicks scheduled against the source time
+// it represents, and the audible position moved on (wrapping at the loop end).
+void renderMusic(LentoCore &c, float *const *out, int offset, int n) {
+    retrieveMusic(c, out, offset, n);
+    if (c.clickOnly.load()) zero(out, c.channels, offset, n);
+
+    const double s = c.appliedSpeed;
+    const double p0 = c.playedPos;
+    const double p1 = p0 + n * s;
+    const int limit = offset + n;
     const double total = static_cast<double>(c.frames.load());
+
     if (loopActive(c)) {
         const double ls = static_cast<double>(c.loopStart.load());
         const double le = static_cast<double>(c.loopEnd.load());
-        if (p >= le) {
-            p = ls + std::fmod(p - le, le - ls);
+        if (p1 >= le) {
+            if (p0 < le) scheduleClicks(c, p0, le, offset, limit, s);
+            const int wrapAt = offset + static_cast<int>(std::clamp((le - p0) / s, 0.0, static_cast<double>(n)));
             c.passes.fetch_add(1);
+            if (c.countInBeats.load() > 0 && !c.beatFrames.empty()) {
+                // Stop at B, count in, then start again from A.
+                zero(out, c.channels, wrapAt, limit - wrapAt);
+                setPlayed(c, ls);
+                c.seekTo.store(static_cast<int64_t>(ls));
+                c.countInPending.store(true);
+                return;
+            }
+            const double q1 = ls + std::fmod(std::max(0.0, p1 - le), le - ls);
+            scheduleClicks(c, ls, q1, wrapAt, limit, s);
+            setPlayed(c, q1);
+            return;
         }
-    } else if (p >= total) {
-        p = total;
+        scheduleClicks(c, p0, p1, offset, limit, s);
+        setPlayed(c, p1);
+        return;
+    }
+    scheduleClicks(c, p0, std::min(p1, total), offset, limit, s);
+    if (p1 >= total) {
+        setPlayed(c, total);
         c.finished.store(true);
         c.playing.store(false);
+        return;
     }
-    c.playedPos = p;
-    c.position.store(static_cast<int64_t>(p));
+    setPlayed(c, p1);
 }
 
 }  // namespace
@@ -203,6 +222,12 @@ int lento_load(LentoCore *core, const float *const *channels, int64_t frames) {
     core->loopEnd.store(frames);
     core->passes.store(0);
     core->seekTo.store(-1);
+    core->clickFrames.clear();
+    core->clickLevels.clear();
+    core->beatFrames.clear();
+    core->voiceCount = 0;
+    core->countInRemaining = 0;
+    core->countInPending.store(false);
     restartAt(*core, 0);
     return 0;
 }
@@ -236,39 +261,32 @@ void lento_seek(LentoCore *core, int64_t frame) {
 void lento_set_playing(LentoCore *core, int playing) {
     if (!core) return;
     if (playing && core->finished.load()) lento_seek(core, 0);
+    if (playing && !core->playing.load()) core->countInPending.store(true);
+    if (!playing) core->countInPending.store(false);
     core->playing.store(playing != 0);
 }
 
 void lento_render(LentoCore *core, float *const *out, int frames) {
     if (!core || !out || frames <= 0) return;
+    zero(out, core->channels, 0, frames);
     std::unique_lock<std::mutex> guard(core->lock, std::try_to_lock);
     if (!guard.owns_lock() || core->frames.load() == 0 || !core->playing.load()) {
-        zero(out, core->channels, 0, frames);
+        core->inCountIn.store(false);
         return;
     }
+    core->triggerCount = 0;
     const int64_t seek = core->seekTo.exchange(-1);
-    if (seek >= 0) restartAt(*core, seek);
-    applyParams(*core);
-
-    int written = 0;
-    while (written < frames) {
-        const int avail = core->stretcher->available();
-        if (avail <= 0) {
-            feed(*core);
-            continue;
-        }
-        if (core->dropRemaining > 0) {  // discard the stretcher's start-up latency after a seek
-            const int m = static_cast<int>(std::min<int64_t>({(int64_t)avail, core->dropRemaining, (int64_t)kMaxProcess}));
-            core->stretcher->retrieve(core->dropPtrs.data(), m);
-            core->dropRemaining -= m;
-            continue;
-        }
-        const int m = std::min(avail, frames - written);
-        for (int ch = 0; ch < core->channels; ++ch) core->outPtrs[ch] = out[ch] + written;
-        core->stretcher->retrieve(core->outPtrs.data(), m);
-        written += m;
+    if (seek >= 0) {
+        restartAt(*core, seek);
+        core->countInRemaining = 0;
     }
-    advancePosition(*core, frames);
+    applyParams(*core);
+    if (core->countInPending.exchange(false)) beginCountIn(*core, core->position.load());
+
+    int offset = 0;
+    if (core->countInRemaining > 0) offset = renderCountIn(*core, frames);
+    if (offset < frames) renderMusic(*core, out, offset, frames - offset);
+    mixClicks(*core, out, frames);
 }
 
 int64_t lento_position(const LentoCore *core) { return core ? core->position.load() : 0; }
@@ -317,6 +335,22 @@ int lento_export(const LentoCore *core, int64_t start, int64_t end, double speed
             }
         }
         return drain() ? 1 : 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+int64_t lento_detect_beats(const LentoCore *core, double hint_bpm, double *beats, float *strengths,
+                           int64_t max_beats, double *bpm_out) {
+    if (!core || !beats || !strengths || max_beats <= 0) return -1;
+    if (!std::isfinite(hint_bpm) || hint_bpm < 0) return -1;
+    try {
+        const BeatResult r = detectBeats(core->source, core->frames.load(), core->sampleRate, hint_bpm);
+        const int64_t n = std::min<int64_t>(static_cast<int64_t>(r.beats.size()), max_beats);
+        std::copy_n(r.beats.begin(), n, beats);
+        std::copy_n(r.strengths.begin(), n, strengths);
+        if (bpm_out) *bpm_out = r.bpm;
+        return n;
     } catch (...) {
         return -1;
     }
