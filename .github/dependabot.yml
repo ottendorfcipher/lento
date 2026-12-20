@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # Only the pinned GitHub Actions; the Swift package has no outside dependencies
+  # (Rubber Band is vendored, see vendor/rubberband).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
