@@ -44,7 +44,7 @@ Xcode the app builds without it.
 ```bash
 git clone https://github.com/ottendorfcipher/lento.git
 cd lento
-./scripts/build-app.sh --install   # builds build/Lento.app and copies it to ~/Applications
+./scripts/build-app.sh --install   # builds build/Lento.app and copies it to /Applications
 ```
 
 Run the tests with `swift test`. They check speed, pitch, looping and export by measuring

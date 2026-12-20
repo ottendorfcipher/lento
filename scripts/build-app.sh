@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds a release Lento.app into ./build. Pass --install to also copy it to ~/Applications.
+# Builds a release Lento.app into ./build. Pass --install to also copy it to /Applications.
 set -euo pipefail
 cd "${0:A:h}/.."
 
@@ -27,8 +27,7 @@ codesign --force --sign - "$APP" >/dev/null
 echo "Built $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
-  mkdir -p ~/Applications
-  rm -rf ~/Applications/Lento.app
-  cp -R "$APP" ~/Applications/
-  echo "Installed ~/Applications/Lento.app"
+  rm -rf /Applications/Lento.app
+  ditto "$APP" /Applications/Lento.app
+  echo "Installed /Applications/Lento.app"
 fi
